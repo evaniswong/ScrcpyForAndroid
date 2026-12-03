@@ -550,34 +550,14 @@ public class Scrcpy extends Service {
                             // need close stream
                             Log.e("Scrcpy", "END ... ");
                         } else if (videoPacket.flag != VideoPacket.Flag.CONFIG) {
-                            // Log.e("Scrcpy", "videoPacket presentationTimeStamp ... " + videoPacket.presentationTimeStamp);
-                            if (lastVideoOffset == 0) {
-                                lastVideoOffset = System.currentTimeMillis() - (videoPacket.presentationTimeStamp / 1000);
-                            }
-                            long latencyMs = System.currentTimeMillis() - (lastVideoOffset + (videoPacket.presentationTimeStamp / 1000));
-                            // Software encoder: non scartare i P-frame sotto ~1s, altrimenti
-                            // si attende un keyframe e lo specchio sembra lento/a scatti.
-                            if (videoPacket.flag == VideoPacket.Flag.KEY_FRAME) {
-                                waitKeyFrame = false;
-                                if (latencyMs > 1500) {
-                                    lastVideoOffset = System.currentTimeMillis() - (videoPacket.presentationTimeStamp / 1000);
-                                }
-                                videoDecoder.decodeSample(packet, videoPacket.headLength(), packet.length - videoPacket.headLength(),
-                                        0, videoPacket.flag.getFlag());
-                            } else if (waitKeyFrame) {
-                                long now = System.currentTimeMillis();
-                                if (now - lastKeyframeRequest > 400) {
-                                    lastKeyframeRequest = now;
-                                    requestNewKeyFrame();
-                                }
-                            } else if (latencyMs <= 1500) {
-                                videoDecoder.decodeSample(packet, videoPacket.headLength(), packet.length - videoPacket.headLength(),
-                                        0, videoPacket.flag.getFlag());
-                            } else {
-                                waitKeyFrame = true;
-                                lastKeyframeRequest = System.currentTimeMillis();
-                                requestNewKeyFrame();
-                            }
+                            // L3A/S905L3A: Amlogic encoders advance presentationTimeUs at the
+                            // nominal frame rate but only emit frames when the screen changes.
+                            // Computing latency from PTS therefore grows unbounded, and the old
+                            // waitKeyFrame logic dropped every P-frame and waited for the next
+                            // I-frame (1s interval) -> the mirror crawled at ~1fps. TCP already
+                            // guarantees in-order delivery, so decode every frame immediately.
+                            videoDecoder.decodeSample(packet, videoPacket.headLength(), packet.length - videoPacket.headLength(),
+                                    0, videoPacket.flag.getFlag());
                         }
                         first_time = false;
                     } else if (MediaPacket.Type.getType(packet[0]) == MediaPacket.Type.AUDIO) {
