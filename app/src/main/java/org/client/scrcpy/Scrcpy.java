@@ -130,7 +130,10 @@ public class Scrcpy extends Service {
         this.screenHeight = screenHeight;
         this.screenWidth = screenWidth;
         this.surface = surface;
-        this.videoMimeType = Options.CODEC_H265.equalsIgnoreCase(videoCodec) ? "video/hevc" : "video/avc";
+        // L3A/S905L3A: force H.264 on the client side too. HEVC hw encoder is
+        // broken on this firmware and there is no HEVC software decoder fallback.
+        videoCodec = Options.CODEC_H264;
+        this.videoMimeType = "video/avc";
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
