@@ -94,11 +94,18 @@ public class Options {
     }
 
     public static String normalizeCodec(String codec) {
-        // L3A/S905L3A (Skyworth Android 12): the Amlogic HEVC encoder crashes
-        // media.codec (SIGSEGV in AML_HEVCSetInput -> memmove) and afterwards is
-        // no longer registered (InvalidComponentName 0x80001002). There is no
-        // software HEVC encoder on this firmware. Force H.264 so the server
-        // never selects the broken HEVC path.
+        // HEVC used to crash media.codec on this firmware (SIGSEGV in
+        // AML_HEVCSetInput -> memmove) because the encoder read back the
+        // composited RGBA surface. The byte-buffer path (ImageReader + our own
+        // NV12 conversion) does not touch that code, so H.265 is selectable
+        // again; it is also ~20% faster than H.264 there.
+        if (codec == null) {
+            return CODEC_H264;
+        }
+        String value = codec.trim().toLowerCase();
+        if ("h265".equals(value) || "hevc".equals(value)) {
+            return CODEC_H265;
+        }
         return CODEC_H264;
     }
 

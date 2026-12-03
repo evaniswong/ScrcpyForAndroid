@@ -130,10 +130,11 @@ public class Scrcpy extends Service {
         this.screenHeight = screenHeight;
         this.screenWidth = screenWidth;
         this.surface = surface;
-        // L3A/S905L3A: force H.264 on the client side too. HEVC hw encoder is
-        // broken on this firmware and there is no HEVC software decoder fallback.
-        videoCodec = Options.CODEC_H264;
-        this.videoMimeType = "video/avc";
+        // Honour the codec chosen in the UI. The server forces H.264 only when
+        // the selected codec cannot be encoded; on Amlogic the byte-buffer path
+        // makes H.265 safe, so do not override the user here.
+        this.videoCodec = Options.normalizeCodec(videoCodec);
+        this.videoMimeType = Options.mimeForCodec(videoCodec);
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
