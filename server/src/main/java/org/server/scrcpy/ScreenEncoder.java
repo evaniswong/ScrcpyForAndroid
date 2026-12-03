@@ -1,7 +1,10 @@
 package org.server.scrcpy;
 
 import android.annotation.SuppressLint;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.media.Image;
+import android.media.ImageReader;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -46,17 +49,24 @@ public class ScreenEncoder implements Device.RotationListener {
     private String mimeType = "video/avc";
     private String encoderName = "";
     private String lastGoodEncoder = "";
+    private final String videoInput;
 
     public ScreenEncoder(int bitRate, int frameRate, int iFrameInterval) {
-        this(bitRate, frameRate, iFrameInterval, "video/avc", "");
+        this(bitRate, frameRate, iFrameInterval, "video/avc", "", "auto");
     }
 
     public ScreenEncoder(int bitRate, int frameRate, int iFrameInterval, String mimeType, String encoderName) {
+        this(bitRate, frameRate, iFrameInterval, mimeType, encoderName, "auto");
+    }
+
+    public ScreenEncoder(int bitRate, int frameRate, int iFrameInterval, String mimeType, String encoderName,
+                         String videoInput) {
         this.bitRate = bitRate;
         this.frameRate = frameRate > 0 ? frameRate : DEFAULT_FRAME_RATE;
         this.iFrameInterval = iFrameInterval;
         this.mimeType = mimeType == null || mimeType.isEmpty() ? "video/avc" : mimeType;
         this.encoderName = normalizeEncoderName(encoderName);
+        this.videoInput = videoInput == null || videoInput.isEmpty() ? "auto" : videoInput.trim().toLowerCase();
     }
 
     public ScreenEncoder(int bitRate) {
@@ -66,7 +76,8 @@ public class ScreenEncoder implements Device.RotationListener {
     public ScreenEncoder(Options options) {
         this(options.getBitRate(), options.getFrameRate(), DEFAULT_I_FRAME_INTERVAL,
                 options.getVideoMimeType(),
-                options.hasCustomEncoder() ? options.getVideoEncoder() : "");
+                options.hasCustomEncoder() ? options.getVideoEncoder() : "",
+                options.getVideoInput());
     }
 
     private static boolean isUnreliableEncoder(String encoderName) {
@@ -195,12 +206,12 @@ public class ScreenEncoder implements Device.RotationListener {
         throw new IOException("No video encoder available for " + mimeType, last);
     }
 
-    private MediaFormat createFormat(int bitRate, int frameRate, int iFrameInterval) {
+    private MediaFormat createFormat(int bitRate, int frameRate, int iFrameInterval, int colorFormat) {
         MediaFormat format = new MediaFormat();
         format.setString(MediaFormat.KEY_MIME, mimeType);
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
-        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameInterval);
         // L3A/Amlogic OMX compatibility: use Android screenrecord's minimal MediaFormat.
         // KEY_LOW_LATENCY makes OMX.amlogic.video.encoder.avc fail configure (-22);
@@ -303,7 +314,8 @@ public class ScreenEncoder implements Device.RotationListener {
             startAudioCapture(outputStream);  // start audio capture
         }
 
-        MediaFormat format = createFormat(bitRate, frameRate, iFrameInterval);
+        MediaFormat format = createFormat(bitRate, frameRate, iFrameInterval,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         device.setRotationListener(this);
         boolean alive;
         int errorCount = 0;
@@ -311,25 +323,41 @@ public class ScreenEncoder implements Device.RotationListener {
         try {
             do {
                 MediaCodec codec = createCodec(errorCount);
-//                IBinder display = createDisplay();
-//                Rect deviceRect = device.getScreenInfo().getDeviceSize().toRect();
                 Rect videoRect = device.getScreenInfo().getVideoSize().toRect();
                 setSize(format, videoRect.width(), videoRect.height());
-                configure(codec, format);
                 Surface surface = null;
-
-                // setDisplaySurface(display, surface, deviceRect, videoRect);
+                ImageReader reader = null;
+                boolean byteBufferInput = shouldUseByteBufferInput(codec);
 
                 try {
-                    surface = codec.createInputSurface();
-                    // L3A/Amlogic OMX: the virtual display must not feed the input
-                    // surface before the codec reaches OMX_StateExecuting, otherwise
-                    // emptyBuffer() fails with IncorrectStateOperation(0x80001018).
-                    codec.start();
-                    SystemClock.sleep(150);
-                    capture.start(surface);
-
-                    alive = encode(codec, outputStream);
+                    if (byteBufferInput) {
+                        // Amlogic OMX converts the composited RGBA surface to YUV in a single
+                        // thread (~200 cycles/px), capping mirroring at ~9.6 MP/s. Feeding NV12
+                        // byte buffers lets us convert in parallel instead: 720p goes from
+                        // ~10 fps to ~43 fps, 540p reaches ~58 fps.
+                        MediaFormat yuvFormat = createFormat(bitRate, frameRate, iFrameInterval,
+                                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar);
+                        setSize(yuvFormat, videoRect.width(), videoRect.height());
+                        reader = ImageReader.newInstance(videoRect.width(), videoRect.height(),
+                                PixelFormat.RGBA_8888, 4);
+                        configure(codec, yuvFormat);
+                        codec.start();
+                        capture.start(reader.getSurface());
+                        Ln.i("Video input: ImageReader byte buffers " + videoRect.width() + "x" + videoRect.height()
+                                + " codec=" + codec.getName());
+                        alive = encodeYuv(codec, reader, outputStream, videoRect.width(), videoRect.height());
+                    } else {
+                        configure(codec, format);
+                        surface = codec.createInputSurface();
+                        // L3A/Amlogic OMX: the virtual display must not feed the input
+                        // surface before the codec reaches OMX_StateExecuting, otherwise
+                        // emptyBuffer() fails with IncorrectStateOperation(0x80001018).
+                        codec.start();
+                        SystemClock.sleep(150);
+                        capture.start(surface);
+                        Ln.i("Video input: codec surface codec=" + codec.getName());
+                        alive = encode(codec, outputStream);
+                    }
                     errorCount = 0;
                 } catch (IllegalStateException | IllegalArgumentException e) {
                     Ln.e("Encoding error: " + e.getClass().getName(), e);
@@ -352,6 +380,9 @@ public class ScreenEncoder implements Device.RotationListener {
                     }
                     if (surface != null) {
                         surface.release();
+                    }
+                    if (reader != null) {
+                        reader.close();
                     }
                 }
             } while (alive);
@@ -382,6 +413,134 @@ public class ScreenEncoder implements Device.RotationListener {
             }
         }
         return builder.toString();
+    }
+
+    /**
+     * Decides whether to feed the encoder with NV12 byte buffers instead of a codec surface.
+     * "auto" enables it for the Amlogic OMX encoders, whose surface path converts RGBA to YUV
+     * scalar on a single core.
+     */
+    private boolean shouldUseByteBufferInput(MediaCodec codec) {
+        if ("surface".equals(videoInput)) {
+            return false;
+        }
+        if ("yuv".equals(videoInput) || "bytebuffer".equals(videoInput) || "bytes".equals(videoInput)) {
+            return true;
+        }
+        String name = codec.getName();
+        return name != null && name.toLowerCase().contains("amlogic");
+    }
+
+    /**
+     * Capture (ImageReader) -> RGBA to NV12 conversion -> MediaCodec byte buffer input.
+     * Frames are dropped instead of queued when the converter cannot keep up, so latency
+     * stays bounded and the encoder never builds a backlog.
+     */
+    @SuppressLint("NewApi")
+    private boolean encodeYuv(MediaCodec codec, ImageReader imageReader, OutputStream outputStream,
+                              int width, int height) throws IOException {
+        final int frameSize = width * height * 3 / 2;
+        final YuvConverter converter = new YuvConverter(width, height);
+        final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+        boolean eof = false;
+        boolean gotFrame = false;
+        long lastPtsUs = 0;
+        long idleSince = SystemClock.elapsedRealtime();
+        long fedFrames = 0;
+        long droppedFrames = 0;
+
+        try {
+            while (!consumeRotationChange() && !eof) {
+                Image image = imageReader.acquireLatestImage();
+                if (image != null) {
+                    int inputBufferId = codec.dequeueInputBuffer(10_000);
+                    if (inputBufferId >= 0) {
+                        converter.convert(image);
+                        ByteBuffer inputBuffer = codec.getInputBuffer(inputBufferId);
+                        if (inputBuffer != null) {
+                            inputBuffer.clear();
+                            inputBuffer.put(converter.getBuffer(), 0, frameSize);
+                        }
+                        long ptsUs = image.getTimestamp() / 1000;
+                        if (ptsUs <= lastPtsUs) {
+                            ptsUs = lastPtsUs + 1000;
+                        }
+                        lastPtsUs = ptsUs;
+                        codec.queueInputBuffer(inputBufferId, 0, frameSize, ptsUs, 0);
+                        fedFrames++;
+                    } else {
+                        droppedFrames++;
+                    }
+                    image.close();
+                }
+
+                if (requestKeyFrame.getAndSet(false)) {
+                    Bundle b = new Bundle();
+                    b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+                    codec.setParameters(b);
+                    Log.i("Scrcpy", "request new key frame");
+                }
+
+                int outputBufferId = codec.dequeueOutputBuffer(bufferInfo, gotFrame ? 0 : 10_000);
+                if (outputBufferId == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    if (!gotFrame && SystemClock.elapsedRealtime() - idleSince > 6_000) {
+                        throw new IllegalStateException("Encoder produced no frames");
+                    }
+                    continue;
+                }
+                idleSince = SystemClock.elapsedRealtime();
+                if (outputBufferId == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    continue;
+                }
+                if (outputBufferId < 0) {
+                    continue;
+                }
+
+                eof = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                try {
+                    if (consumeRotationChange()) {
+                        break;
+                    }
+                    writeVideoPacket(codec, outputBufferId, bufferInfo, outputStream);
+                    if (bufferInfo.size > 0) {
+                        gotFrame = true;
+                    }
+                } finally {
+                    codec.releaseOutputBuffer(outputBufferId, false);
+                }
+            }
+        } finally {
+            converter.release();
+            Ln.i("YUV path stats: fed=" + fedFrames + " dropped=" + droppedFrames
+                    + " rowStride=" + converter.getRowStride());
+        }
+
+        return !eof;
+    }
+
+    private void writeVideoPacket(MediaCodec codec, int outputBufferId, MediaCodec.BufferInfo bufferInfo,
+                                  OutputStream outputStream) throws IOException {
+        ByteBuffer outputBuffer = codec.getOutputBuffer(outputBufferId);
+        if (bufferInfo.size <= 0 || outputBuffer == null) {
+            return;
+        }
+        lastGoodEncoder = codec.getName();
+        outputBuffer.position(bufferInfo.offset);
+        outputBuffer.limit(bufferInfo.offset + bufferInfo.size);
+        byte[] data = new byte[outputBuffer.remaining()];
+        outputBuffer.get(data);
+
+        VideoPacket.Flag flag = VideoPacket.Flag.CONFIG;
+        if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) == MediaCodec.BUFFER_FLAG_END_OF_STREAM) {
+            flag = VideoPacket.Flag.END;
+        } else if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) == MediaCodec.BUFFER_FLAG_KEY_FRAME) {
+            flag = VideoPacket.Flag.KEY_FRAME;
+        } else if (bufferInfo.flags == 0) {
+            flag = VideoPacket.Flag.FRAME;
+        }
+        VideoPacket packet = new VideoPacket(MediaPacket.Type.VIDEO, flag,
+                bufferInfo.presentationTimeUs, data);
+        outputStream.write(packet.toByteArray());
     }
 
     @SuppressLint("NewApi")

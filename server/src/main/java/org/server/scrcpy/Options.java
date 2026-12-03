@@ -14,6 +14,7 @@ public class Options {
     private String videoCodec = CODEC_H264;
     private String videoEncoder = DEFAULT_ENCODER;
     private int frameRate = 60;
+    private String videoInput = "auto";
 
     public String getIp() {
         return ip;
@@ -87,6 +88,22 @@ public class Options {
         return mimeForCodec(videoCodec);
     }
 
+    /**
+     * Capture input mode: "auto" (ImageReader byte buffers on Amlogic encoders),
+     * "surface" (codec input surface) or "yuv" (force byte buffers).
+     */
+    public String getVideoInput() {
+        return videoInput;
+    }
+
+    public void setVideoInput(String videoInput) {
+        if (videoInput == null || videoInput.trim().isEmpty()) {
+            this.videoInput = "auto";
+            return;
+        }
+        this.videoInput = videoInput.trim().toLowerCase();
+    }
+
     public boolean hasCustomEncoder() {
         return videoEncoder != null && !videoEncoder.isEmpty() && !DEFAULT_ENCODER.equals(videoEncoder);
     }
@@ -125,6 +142,9 @@ public class Options {
         if (args.length > 7) {
             options.setFrameRate(Integer.parseInt(args[7]));
         }
+        if (args.length > 8) {
+            options.setVideoInput(args[8]);
+        }
         return options;
     }
 
@@ -137,7 +157,8 @@ public class Options {
                 String.valueOf(enableAudioForward),
                 videoCodec,
                 hasCustomEncoder() ? videoEncoder : DEFAULT_ENCODER,
-                Integer.toString(frameRate)
+                Integer.toString(frameRate),
+                videoInput
         };
     }
 }
