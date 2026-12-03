@@ -7,6 +7,7 @@ import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.os.Build;
+import android.os.SystemClock;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.util.Log;
@@ -201,23 +202,10 @@ public class ScreenEncoder implements Device.RotationListener {
         format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameInterval);
-        format.setInteger("max-bframes", 0);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            format.setInteger(MediaFormat.KEY_LATENCY, 1);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            format.setInteger(MediaFormat.KEY_OPERATING_RATE, frameRate);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
-        }
-        format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000);
+        // L3A/Amlogic OMX compatibility: use Android screenrecord's minimal MediaFormat.
+        // KEY_LOW_LATENCY makes OMX.amlogic.video.encoder.avc fail configure (-22);
+        // the extra latency/priority/color-range/bframes/repeat keys make it emit
+        // SPS/PPS but no encoded frames. All are omitted here on purpose.
         return format;
     }
 
@@ -334,8 +322,12 @@ public class ScreenEncoder implements Device.RotationListener {
 
                 try {
                     surface = codec.createInputSurface();
-                    capture.start(surface);
+                    // L3A/Amlogic OMX: the virtual display must not feed the input
+                    // surface before the codec reaches OMX_StateExecuting, otherwise
+                    // emptyBuffer() fails with IncorrectStateOperation(0x80001018).
                     codec.start();
+                    SystemClock.sleep(150);
+                    capture.start(surface);
 
                     alive = encode(codec, outputStream);
                     errorCount = 0;
