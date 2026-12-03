@@ -446,6 +446,8 @@ public class ScreenEncoder implements Device.RotationListener {
         boolean gotFrame = false;
         long lastPtsUs = 0;
         long idleSince = SystemClock.elapsedRealtime();
+        long statsSince = idleSince;
+        long statsFed = 0;
         long fedFrames = 0;
         long droppedFrames = 0;
 
@@ -494,6 +496,15 @@ public class ScreenEncoder implements Device.RotationListener {
                 }
                 if (outputBufferId < 0) {
                     continue;
+                }
+
+                long now = SystemClock.elapsedRealtime();
+                if (now - statsSince >= 5_000) {
+                    double seconds = (now - statsSince) / 1000.0;
+                    Ln.i(String.format("YUV path: fed=%d (+%.1f fps) dropped=%d total=%d",
+                            fedFrames, (fedFrames - statsFed) / seconds, droppedFrames, fedFrames));
+                    statsSince = now;
+                    statsFed = fedFrames;
                 }
 
                 eof = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;

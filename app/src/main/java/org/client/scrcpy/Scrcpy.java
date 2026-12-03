@@ -133,8 +133,7 @@ public class Scrcpy extends Service {
         // Honour the codec chosen in the UI. The server forces H.264 only when
         // the selected codec cannot be encoded; on Amlogic the byte-buffer path
         // makes H.265 safe, so do not override the user here.
-        this.videoCodec = Options.normalizeCodec(videoCodec);
-        this.videoMimeType = Options.mimeForCodec(videoCodec);
+        this.videoMimeType = Options.mimeForCodec(Options.normalizeCodec(videoCodec));
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
