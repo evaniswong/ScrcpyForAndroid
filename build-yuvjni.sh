@@ -18,6 +18,7 @@ API=${ANDROID_API:-24}
 OUT=${1:-/cross/tars/docker/s905l3a/libyuvjni-$ABI.so}
 
 [ -x "$CC" ] || { echo "NDK clang not found: $CC" >&2; exit 1; }
+mkdir -p "$(dirname "$OUT")"
 
 case "$ABI" in
     armeabi-v7a)
