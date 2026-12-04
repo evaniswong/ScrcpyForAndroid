@@ -81,3 +81,90 @@ so force-pushes there can't break it.
 > [`build-adb.yml`](.github/workflows/build-adb.yml) and
 > [`build-adb-34.yml`](.github/workflows/build-adb-34.yml).
 
+## Pitfalls & hard-won lessons (Amlogic S905L3A, Android 12)
+
+This fork was tuned against an Amlogic S905L3A TV box (Android 12, 1280x720, 2 GB RAM)
+serving a phone client over Wi-Fi. Everything below cost real debugging time; they are
+listed so the next person does not repeat them.
+
+### Streaming / encoder
+
+- **An input-side frame-rate gate halves the frame rate.** A strict `now < next` check on
+the capture loop, combined with the compositor producing frames in pairs, made the server
+feed only one frame per batch: 15 fps instead of ~35. A 25% tolerance only reached 20 fps.
+The gate was removed entirely and pacing was left to the encoder's `KEY_FRAME_RATE`.
+Result on 960x544 H.264: 15 -> 34-38 fps; 1280x720 HEVC: 15 -> 33-36 fps.
+
+- **A slow client is backpressure, not a broken server.** If the client stops reading the
+socket, `writeVideoPacket()` blocks, the capture loop stalls and the picture freezes while
+the virtual keys feel laggy. Fix: `TCP_NODELAY`, request a 64 KB send buffer (Linux clamps
+to 131072), and ask for a key frame when a write takes longer than 200 ms. After that, an
+8 s slow-read test (17 fps) recovered instantly, with no stall and no dropped frames.
+
+- **`ImageReader` only delivers frames when the screen changes.** A static settings screen
+looks exactly like a hang. Always test with continuous motion (e.g. alternate DPAD
+UP/DOWN); pressing DOWN until the list ends produces no frames and a false "stuck" verdict.
+
+- **`pkill -f org.server.scrcpy.Server` kills your own adb shell.** The pattern matches the
+shell's own command line, so the server never starts and the test sees an empty header and
+zero bytes. Kill by PID (`pidof app_process`) or start the server with `setsid`.
+
+- **The old surface input path is limited to ~9-10 MP/s.** On this box that is ~10 fps at
+720p, and the bottleneck is the OMX HAL converting RGBA to YUV pixel-by-pixel on a single
+core, not the VPU. Feeding the encoder from `ImageReader` with a parallel RGBA -> NV12
+conversion and byte-buffer input reaches 720p AVC ~40 fps / HEVC ~45 fps, 960x544 ~60 fps,
+1080p ~20 fps. HEVC through a Surface input crashes on this firmware; the byte-buffer path
+does not.
+
+- **Do not silently fall back to a software encoder.** If the codec list has no hardware
+encoder the old code quietly used software and produced a slideshow. It now fails loudly.
+
+- **`createVirtualDisplay` throws `NoSuchMethodError` on Android 12** when called through the
+hidden API. Prefer `SurfaceControl`; only touch the hidden method on SDK < 30.
+
+- **Measuring over the internet measures the link.** `adb forward` across a public network
+managed ~190 KB/s (~1.5 Mbps) and pinned the stream at ~11 fps. Performance tests must run
+on the same device or the same LAN.
+
+### Client
+
+- **The decoder picker is deliberate and has no fallback.** "Auto" lets the platform choose;
+"hardware only" and "software only" call `MediaCodec.createByCodecName()` with the exact
+codec and fail the connection if it cannot be created. Silently switching kind hides driver
+bugs and was explicitly not wanted.
+
+- **`android.os.Build` must be imported** where `Build.VERSION.SDK_INT` is used; the compiler
+reports the confusing `package Build does not exist`.
+
+### Building
+
+- **`libadb.so` is not in git.** Either build it (see below) or extract `lib/*/libadb.so`
+from a previous APK into `app/src/main/jniLibs/<abi>/` and build with `-PskipLibadb`.
+
+- **Gradle 9.6 / AGP 9.5.1 need JDK 21**, not 17. The wrapper downloads Gradle itself; point
+`JAVA_HOME` at a JDK 21 and run `./gradlew assembleScrcpyRelease -PskipLibadb`.
+
+- **Building on an aarch64 host: the SDK ships x86_64-only `aidl` and `aapt2`.** Running them
+directly gives `Syntax error: word unexpected` or `Exec format error`. They were wrapped with
+`qemu-x86_64-static` plus a small amd64 sysroot (`libc6`, `libgcc-s1`). Two details matter:
+  - the wrapper file **must be named `aapt2`** (AGP only checks that the path ends with it),
+    otherwise you get `Custom AAPT2 location does not point to an AAPT2 executable`;
+  - `aapt2 version` output must go to **stdout**; under qemu it lands on stderr, so the
+    wrapper redirects `2>&1` for that subcommand only.
+
+- **`platform-tools/adb` is also x86_64** in that SDK. On an aarch64 build host, drive devices
+from another machine (or wrap it the same way).
+
+- **GitHub Actions builds are unsigned** unless `secrets.SIGNING_KEY` and friends are set;
+installing such an APK fails with `INSTALL_PARSE_FAILED_NO_CERTIFICATES`. Sign locally with
+`apksigner` instead. And if you sign with a *different* keystore than the installed build,
+Android refuses the update (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`) until the old app is
+uninstalled.
+
+### Measured results (box as server, phone client, same LAN)
+
+| Stream | Result |
+|---|---|
+| H.264 960x544 / 2 Mbps | 34.2 fps client, 36-38 fps fed, 0 dropped / 0 skipped |
+| HEVC 1280x720 / 2 Mbps | 32.6 fps client, 35-36 fps fed |
+| 8 s slow-read then fast again | server never stalled, 165 packets caught up instantly |
