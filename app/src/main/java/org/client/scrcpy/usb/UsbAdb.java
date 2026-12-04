@@ -32,6 +32,7 @@ public class UsbAdb {
     private static final long STREAM_TIMEOUT_MS = 10_000;
     private static final int SYNC_DATA_MAX = 64 * 1024;
     private static final String REMOTE_JAR_PATH = "/data/local/tmp/scrcpy-server.jar";
+    private static final String REMOTE_YUV_LIB_PATH = "/data/local/tmp/libyuvjni.so";
     /** Device-side port the scrcpy server listens on (see WiFi flow). */
     private static final int REMOTE_SERVER_PORT = 7007;
 
@@ -151,12 +152,23 @@ public class UsbAdb {
             throws IOException, InterruptedException {
         pushFile(localFile, REMOTE_JAR_PATH);
 
+        // Optional: the server falls back to the Java converter if this is missing.
+        File yuvLib = new File(localFile.getParentFile(), "libyuvjni.so");
+        if (yuvLib.exists()) {
+            try {
+                pushFile(yuvLib, REMOTE_YUV_LIB_PATH);
+            } catch (IOException e) {
+                Log.w(TAG, "push libyuvjni.so failed, server will use Java YUV", e);
+            }
+        }
+
         // Start forwarding before launching so the accept loop is ready.
         bridge = new AdbForwardBridge(connection, localForwardPort, REMOTE_SERVER_PORT);
         bridge.start();
 
         String command = "shell:CLASSPATH=" + REMOTE_JAR_PATH
-                + " app_process / org.server.scrcpy.Server"
+                + " app_process -Dscrcpy.yuvlib=" + REMOTE_YUV_LIB_PATH
+                + " / org.server.scrcpy.Server"
                 + " " + serverIp
                 + " " + size
                 + " " + bitrate

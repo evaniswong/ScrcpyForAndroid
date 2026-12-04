@@ -1327,6 +1327,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
             Progress.showDialog(MainActivity.this, getString(R.string.please_wait));
             ThreadUtils.workPost(() -> {
                 AdbHelper.writeAssetsJarServer(App.mContext);
+                AdbHelper.writeAssetsYuvLib(App.mContext);
                 if (autoResolutionEnabled) {
                     ResolutionHelper.AutoResolution autoResolution =
                             ResolutionHelper.computeAuto(context, serverAdr);
@@ -1573,6 +1574,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                 } catch (Exception ignored) {
                 }
                 AdbHelper.writeAssetsJarServer(App.mContext);
+                AdbHelper.writeAssetsYuvLib(App.mContext);
                 File jar = AdbHelper.getServerJarFile(context);
                 adb = UsbAdb.connect(context, usbManager, device);
                 adb.startServerAndForward(jar, Scrcpy.LOCAL_FORWART_PORT, Scrcpy.LOCAL_IP,

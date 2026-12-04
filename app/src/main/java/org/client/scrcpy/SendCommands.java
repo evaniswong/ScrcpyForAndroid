@@ -50,6 +50,7 @@ public class SendCommands {
                 "shell",
                 " CLASSPATH=/data/local/tmp/scrcpy-server.jar",
                 "app_process",
+                "-Dscrcpy.yuvlib=/data/local/tmp/libyuvjni.so",
                 "/",
                 "org.server.scrcpy.Server"
         );
@@ -117,6 +118,10 @@ public class SendCommands {
                 AdbHelper.getServerJarFile(context).getAbsolutePath(), "/data/local/tmp/scrcpy-server.jar");
 
         Log.i("Scrcpy", "pushRet: " + pushRet);
+
+        // libyuvjni.so is optional: if the push fails the server just falls back to Java.
+        AdbHelper.adbCmd(App.mContext, "-s", ip + ":" + port, "push",
+                AdbHelper.getYuvLibFile(context).getAbsolutePath(), "/data/local/tmp/libyuvjni.so");
 
         String adbTextCmd = AdbHelper.adbCmd(App.mContext, "-s", ip + ":" + port, "shell", "ls", "-alh", "/data/local/tmp/scrcpy-server.jar");
         if (TextUtils.isEmpty(adbTextCmd)) {

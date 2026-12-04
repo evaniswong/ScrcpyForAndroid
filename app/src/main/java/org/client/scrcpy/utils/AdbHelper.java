@@ -321,4 +321,27 @@ public class AdbHelper {
         }
     }
 
+    /**
+     * libyuvjni.so wraps the platform libyuv ABGRToNV12. It is shipped as an asset because
+     * it is loaded by the server process (app_process) on the target device, not by this app.
+     */
+    public static File getYuvLibFile(Context context) {
+        return new File(context.getFilesDir(), "libyuvjni.so");
+    }
+
+    public static void writeAssetsYuvLib(Context context) {
+        File libFile = getYuvLibFile(context);
+        try (InputStream inputStream = context.getAssets().open("libyuvjni.so");
+             FileOutputStream outputStream = new FileOutputStream(libFile)) {
+            byte[] buffer = new byte[8192];
+            int length;
+            while ((length = inputStream.read(buffer)) != -1) {
+                outputStream.write(buffer, 0, length);
+            }
+            outputStream.flush();
+        } catch (IOException e) {
+            Log.e("Scrcpy", "File libyuvjni.so write failed", e);
+        }
+    }
+
 }
