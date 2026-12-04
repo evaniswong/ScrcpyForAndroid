@@ -29,8 +29,18 @@ public class VideoDecoder {
     }
 
     public void configure(Surface surface, int width, int height, ByteBuffer csd0, ByteBuffer csd1, String mimeType) {
+        configure(surface, width, height, csd0, csd1, mimeType, "");
+    }
+
+    /**
+     * @param decoderName explicit MediaCodec name to use, or "" to let the platform pick.
+     *                    When a name is given there is no fallback: if the codec cannot be
+     *                    created the stream fails instead of silently switching hardware/software.
+     */
+    public void configure(Surface surface, int width, int height, ByteBuffer csd0, ByteBuffer csd1,
+                          String mimeType, String decoderName) {
         if (mWorker != null) {
-            mWorker.configure(surface, width, height, csd0, csd1, mimeType);
+            mWorker.configure(surface, width, height, csd0, csd1, mimeType, decoderName);
         }
     }
 
@@ -65,7 +75,7 @@ public class VideoDecoder {
             mIsRunning.set(isRunning);
         }
 
-        private void configure(Surface surface, int width, int height, ByteBuffer csd0, ByteBuffer csd1, String mimeType) {
+        private void configure(Surface surface, int width, int height, ByteBuffer csd0, ByteBuffer csd1, String mimeType, String decoderName) {
             if (surface == null) {
                 Log.e(TAG, "VideoDecoder configure skipped: surface is null");
                 return;
@@ -100,10 +110,18 @@ public class VideoDecoder {
             if (csd1 != null && "video/avc".equals(mime)) {
                 format.setByteBuffer("csd-1", csd1);
             }
+            String selected = decoderName == null ? "" : decoderName;
             try {
-                mCodec = MediaCodec.createDecoderByType(mime);
-            } catch (IOException e) {
-                throw new RuntimeException("Failed to create codec for " + mime, e);
+                if (selected.isEmpty()) {
+                    mCodec = MediaCodec.createDecoderByType(mime);
+                } else {
+                    Log.i(TAG, "Using requested decoder " + selected);
+                    mCodec = MediaCodec.createByCodecName(selected);
+                }
+            } catch (Exception e) {
+                mCodec = null;
+                throw new IllegalStateException("Failed to create decoder "
+                        + (selected.isEmpty() ? mime : selected) + ": " + e);
             }
             mCodec.configure(format, surface, null, 0);
             mCodec.start();

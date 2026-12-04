@@ -133,9 +133,23 @@
         <item>H.265 (hevc)</item>
     </string-array>
 
+    <string name="label_video_decoder">Video decoder</string>
+
     <string-array name="options_codec_values">
         <item>h264</item>
         <item>h265</item>
+    </string-array>
+
+    <string-array name="options_decoder_keys">
+        <item>Auto (prefer hardware)</item>
+        <item>Hardware only</item>
+        <item>Software only</item>
+    </string-array>
+
+    <string-array name="options_decoder_values">
+        <item>auto</item>
+        <item>hw</item>
+        <item>sw</item>
     </string-array>
 
     <string-array name="options_fps_keys">

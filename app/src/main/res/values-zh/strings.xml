@@ -11,6 +11,13 @@
     <string name="label_video_codec">视频编码</string>
     <string name="label_video_fps">最大帧率</string>
     <string name="label_video_encoder">视频编码器 (可选)</string>
+    <string name="label_video_decoder">视频解码器</string>
+
+    <string-array name="options_decoder_keys">
+        <item>自动 (优先硬件)</item>
+        <item>仅硬件解码</item>
+        <item>仅软件解码</item>
+    </string-array>
     <string name="hint_video_encoder">例如 c2.android.avc.encoder (空=默认)</string>
     <string name="label_x">x</string>
     <string name="action_start">启动连接</string>

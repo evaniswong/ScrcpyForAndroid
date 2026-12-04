@@ -2,7 +2,10 @@ package org.client.scrcpy;
 
 import android.app.Service;
 import android.content.Intent;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.os.Binder;
+import android.os.Build;
 import android.os.IBinder;
 import android.text.TextUtils;
 import android.util.Log;
@@ -17,6 +20,7 @@ import org.client.scrcpy.model.CommandPacket;
 import org.client.scrcpy.model.ControlPacket;
 import org.client.scrcpy.model.MediaPacket;
 import org.client.scrcpy.model.VideoPacket;
+import org.client.scrcpy.utils.PreUtils;
 import org.client.scrcpy.utils.Util;
 
 import java.io.DataInputStream;
@@ -59,6 +63,8 @@ public class Scrcpy extends Service {
     private boolean socket_status = false;
 
     private String videoMimeType = "video/avc";
+    private String videoDecoderName = "";
+    private String videoDecoderError = "";
 
     private DataInputStream socketInputStream = null;
     private DataOutputStream socketOutputStream = null;
@@ -114,8 +120,57 @@ public class Scrcpy extends Service {
             return false;
         }
         Log.i("Scrcpy", "Decoder configure " + decodeW + "x" + decodeH);
-        videoDecoder.configure(surface, decodeW, decodeH, streamSettings.sps, streamSettings.pps, videoMimeType);
+        if (!videoDecoderError.isEmpty()) {
+            throw new IllegalStateException(videoDecoderError);
+        }
+        videoDecoder.configure(surface, decodeW, decodeH, streamSettings.sps, streamSettings.pps,
+                videoMimeType, videoDecoderName);
         return true;
+    }
+
+    /**
+     * Resolve the decoder selected in the UI. Explicit hardware/software modes never fall
+     * back to the other kind: if no matching codec exists the connection fails loudly.
+     */
+    private void resolveVideoDecoder() {
+        int mode = PreUtils.get(this, Constant.PREFERENCE_SPINNER_DECODER, 0);
+        videoDecoderName = "";
+        videoDecoderError = "";
+        if (mode == 0) {
+            return;
+        }
+        final boolean wantSoftware = mode == 2;
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            for (MediaCodecInfo info : list.getCodecInfos()) {
+                if (info.isEncoder()) {
+                    continue;
+                }
+                boolean software;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    software = info.isSoftwareOnly();
+                } else {
+                    String name = info.getName();
+                    software = name.startsWith("OMX.google.") || name.startsWith("c2.android.");
+                }
+                if (software != wantSoftware) {
+                    continue;
+                }
+                for (String type : info.getSupportedTypes()) {
+                    if (type.equalsIgnoreCase(videoMimeType)) {
+                        videoDecoderName = info.getName();
+                        Log.i("Scrcpy", "Decoder mode=" + (wantSoftware ? "sw" : "hw")
+                                + " -> " + videoDecoderName);
+                        return;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.e("Scrcpy", "Decoder lookup failed: " + e);
+        }
+        videoDecoderError = (wantSoftware ? "No software" : "No hardware")
+                + " decoder for " + videoMimeType + "; no fallback is used";
+        Log.e("Scrcpy", videoDecoderError);
     }
 
     public void start(Surface surface, String serverAdr, int screenHeight, int screenWidth, int delay, boolean enableAudio) {
@@ -134,6 +189,7 @@ public class Scrcpy extends Service {
         // the selected codec cannot be encoded; on Amlogic the byte-buffer path
         // makes H.265 safe, so do not override the user here.
         this.videoMimeType = Options.mimeForCodec(Options.normalizeCodec(videoCodec));
+        resolveVideoDecoder();
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {

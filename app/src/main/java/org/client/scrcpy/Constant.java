@@ -16,6 +16,7 @@ public class Constant {
 
     public static final String PREFERENCE_SPINNER_DELAY = "delay_control";
     public static final String PREFERENCE_SPINNER_CODEC = "spinner_video_codec";
+    public static final String PREFERENCE_SPINNER_DECODER = "spinner_video_decoder";
     public static final String PREFERENCE_SPINNER_FPS = "spinner_video_fps";
     public static final String PREFERENCE_VIDEO_ENCODER = "video_encoder";
 

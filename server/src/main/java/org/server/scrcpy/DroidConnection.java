@@ -20,12 +20,25 @@ import java.net.Socket;
 public final class DroidConnection implements Closeable {
 
 
+    private static final int SEND_BUFFER_SIZE = 64 * 1024;
+
     private static Socket socket = null;
     private OutputStream outputStream;
     private DataInputStream inputStream;
 
     private DroidConnection(Socket socket) throws IOException {
         this.socket = socket;
+
+        // Keep latency bounded: a small send buffer means a stalled client blocks us after
+        // ~0.25 s of video instead of letting the kernel queue several seconds of stale frames.
+        try {
+            socket.setTcpNoDelay(true);
+            socket.setKeepAlive(true);
+            socket.setSendBufferSize(SEND_BUFFER_SIZE);
+            Ln.i("socket send buffer=" + socket.getSendBufferSize());
+        } catch (Exception e) {
+            Ln.w("could not tune socket: " + e);
+        }
 
         inputStream = new DataInputStream(socket.getInputStream());
         outputStream = socket.getOutputStream();
@@ -61,9 +74,23 @@ public final class DroidConnection implements Closeable {
     }
 
     public void close() throws IOException {
-        socket.shutdownInput();
-        socket.shutdownOutput();
-        socket.close();
+        // A half-closed or already reset socket makes shutdownInput()/shutdownOutput()
+        // throw ENOTCONN; that used to propagate out of main() and kill the process.
+        if (socket == null) {
+            return;
+        }
+        try {
+            socket.shutdownInput();
+        } catch (IOException ignored) {
+        }
+        try {
+            socket.shutdownOutput();
+        } catch (IOException ignored) {
+        }
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+        }
     }
 
     public OutputStream getOutputStream() {

@@ -50,6 +50,11 @@ public class ScreenEncoder implements Device.RotationListener {
     private String encoderName = "";
     private String lastGoodEncoder = "";
     private final String videoInput;
+    private final byte[] packetHeader = new byte[14];
+    private byte[] videoFrameBuf = new byte[0];
+    private byte[] bitstreamBuf = new byte[0];
+
+    private static final long WRITE_SLOW_NS = 200_000_000L;
 
     public ScreenEncoder(int bitRate, int frameRate, int iFrameInterval) {
         this(bitRate, frameRate, iFrameInterval, "video/avc", "", "auto");
@@ -149,32 +154,26 @@ public class ScreenEncoder implements Device.RotationListener {
             Ln.i("SW encoders: " + sw);
         }
         List<String> fallbacks = new ArrayList<>();
-        if (attempt == 0) {
-            if (!encoderName.isEmpty()) {
-                fallbacks.add(encoderName);
+        // Software encoders are opt-in only (via the "Video encoder" field). Silently falling
+        // back to c2.android.* turns "the hardware encoder failed" into "the mirror is a
+        // slideshow on the PC", which is much harder to diagnose than an explicit error.
+        boolean explicitSoftware = !encoderName.isEmpty() && sw.contains(encoderName);
+        if (!encoderName.isEmpty()) {
+            fallbacks.add(encoderName);
+        }
+        if (!lastGoodEncoder.isEmpty() && !fallbacks.contains(lastGoodEncoder)) {
+            fallbacks.add(lastGoodEncoder);
+        }
+        for (String name : hw) {
+            if (!fallbacks.contains(name)) {
+                fallbacks.add(name);
             }
-            if (!lastGoodEncoder.isEmpty() && !fallbacks.contains(lastGoodEncoder)) {
-                fallbacks.add(lastGoodEncoder);
-            }
-            for (String name : hw) {
-                if (!fallbacks.contains(name)) {
-                    fallbacks.add(name);
-                }
-            }
-            for (String name : sw) {
-                if (!fallbacks.contains(name)) {
-                    fallbacks.add(name);
-                }
-            }
-        } else {
-            fallbacks.addAll(sw);
-            if ("video/hevc".equals(mimeType)) {
-                fallbacks.add("c2.android.hevc.encoder");
-                fallbacks.add("OMX.google.hevc.encoder");
-            } else {
-                fallbacks.add("c2.android.avc.encoder");
-                fallbacks.add("OMX.google.h264.encoder");
-            }
+        }
+        if (explicitSoftware) {
+            Ln.i("Using explicitly requested software encoder: " + encoderName);
+        } else if (fallbacks.isEmpty()) {
+            Ln.e("No hardware encoder for " + mimeType
+                    + "; software encoders are disabled (set one explicitly to override)");
         }
 
         for (String name : fallbacks) {
@@ -446,6 +445,8 @@ public class ScreenEncoder implements Device.RotationListener {
         boolean gotFrame = false;
         long lastPtsUs = 0;
         long idleSince = SystemClock.elapsedRealtime();
+        long skippedFrames = 0;
+        long slowWrites = 0;
         long statsSince = idleSince;
         long statsFed = 0;
         long fedFrames = 0;
@@ -454,6 +455,9 @@ public class ScreenEncoder implements Device.RotationListener {
         try {
             while (!consumeRotationChange() && !eof) {
                 Image image = imageReader.acquireLatestImage();
+                // Do not drop frames here to honour frameRate: the compositor delivers frames in
+                // bursts of two, so any time-based gate ends up feeding one frame per burst and
+                // halves the frame rate. Rate control is left to the encoder (KEY_FRAME_RATE).
                 if (image != null) {
                     int inputBufferId = codec.dequeueInputBuffer(10_000);
                     if (inputBufferId >= 0) {
@@ -488,6 +492,10 @@ public class ScreenEncoder implements Device.RotationListener {
                     if (!gotFrame && SystemClock.elapsedRealtime() - idleSince > 6_000) {
                         throw new IllegalStateException("Encoder produced no frames");
                     }
+                    if (image == null) {
+                        // Nothing to do: do not spin the CPU while the screen is static.
+                        SystemClock.sleep(2);
+                    }
                     continue;
                 }
                 idleSince = SystemClock.elapsedRealtime();
@@ -501,8 +509,9 @@ public class ScreenEncoder implements Device.RotationListener {
                 long now = SystemClock.elapsedRealtime();
                 if (now - statsSince >= 5_000) {
                     double seconds = (now - statsSince) / 1000.0;
-                    Ln.i(String.format("YUV path: fed=%d (+%.1f fps) dropped=%d total=%d",
-                            fedFrames, (fedFrames - statsFed) / seconds, droppedFrames, fedFrames));
+                    Ln.i(String.format("YUV path: fed=%d (+%.1f fps) dropped=%d skipped=%d slow=%d total=%d",
+                            fedFrames, (fedFrames - statsFed) / seconds, droppedFrames, skippedFrames,
+                            slowWrites, fedFrames));
                     statsSince = now;
                     statsFed = fedFrames;
                 }
@@ -512,7 +521,14 @@ public class ScreenEncoder implements Device.RotationListener {
                     if (consumeRotationChange()) {
                         break;
                     }
+                    long writeStart = System.nanoTime();
                     writeVideoPacket(codec, outputBufferId, bufferInfo, outputStream);
+                    if (System.nanoTime() - writeStart > WRITE_SLOW_NS) {
+                        // The client is not draining the socket; ask for a key frame so it can
+                        // resync immediately instead of replaying stale inter frames.
+                        slowWrites++;
+                        requestKeyFrame.set(true);
+                    }
                     if (bufferInfo.size > 0) {
                         gotFrame = true;
                     }
@@ -523,6 +539,7 @@ public class ScreenEncoder implements Device.RotationListener {
         } finally {
             converter.release();
             Ln.i("YUV path stats: fed=" + fedFrames + " dropped=" + droppedFrames
+                    + " skipped=" + skippedFrames + " slowWrites=" + slowWrites
                     + " rowStride=" + converter.getRowStride());
         }
 
@@ -536,10 +553,12 @@ public class ScreenEncoder implements Device.RotationListener {
             return;
         }
         lastGoodEncoder = codec.getName();
+        int size = bufferInfo.size;
+        if (videoFrameBuf.length < size) {
+            videoFrameBuf = new byte[size + (size >> 1) + 1024];
+        }
         outputBuffer.position(bufferInfo.offset);
-        outputBuffer.limit(bufferInfo.offset + bufferInfo.size);
-        byte[] data = new byte[outputBuffer.remaining()];
-        outputBuffer.get(data);
+        outputBuffer.get(videoFrameBuf, 0, size);
 
         VideoPacket.Flag flag = VideoPacket.Flag.CONFIG;
         if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) == MediaCodec.BUFFER_FLAG_END_OF_STREAM) {
@@ -549,9 +568,23 @@ public class ScreenEncoder implements Device.RotationListener {
         } else if (bufferInfo.flags == 0) {
             flag = VideoPacket.Flag.FRAME;
         }
-        VideoPacket packet = new VideoPacket(MediaPacket.Type.VIDEO, flag,
-                bufferInfo.presentationTimeUs, data);
-        outputStream.write(packet.toByteArray());
+
+        // Write the 14-byte packet head (4 size + 1 type + 1 flag + 8 pts) and the payload
+        // straight out of the reused buffers: building a VideoPacket per frame allocated two
+        // byte[] per packet and produced ~12 MB of GC churn every few seconds on the L3A.
+        int packetSize = 10 + size;
+        packetHeader[0] = (byte) (packetSize >>> 24);
+        packetHeader[1] = (byte) (packetSize >>> 16);
+        packetHeader[2] = (byte) (packetSize >>> 8);
+        packetHeader[3] = (byte) packetSize;
+        packetHeader[4] = MediaPacket.Type.VIDEO.getType();
+        packetHeader[5] = flag.getFlag();
+        long pts = bufferInfo.presentationTimeUs;
+        for (int i = 0; i < 8; i++) {
+            packetHeader[6 + i] = (byte) (pts >>> (56 - 8 * i));
+        }
+        outputStream.write(packetHeader, 0, 14);
+        outputStream.write(videoFrameBuf, 0, size);
     }
 
     @SuppressLint("NewApi")
