@@ -50,10 +50,13 @@ public class SendCommands {
                 "shell",
                 " CLASSPATH=/data/local/tmp/scrcpy-server.jar",
                 "app_process",
-                "-Dscrcpy.yuvlib=/data/local/tmp/libyuvjni.so",
                 "/",
                 "org.server.scrcpy.Server"
         );
+        if (options.isNativeYuv()) {
+            cmdList.add(cmdList.indexOf("app_process") + 1,
+                    "-Dscrcpy.yuvlib=/data/local/tmp/libyuvjni.so");
+        }
         Collections.addAll(cmdList, options.optionsToArgs());
         cmdList.add(";");
         String[] commands = cmdList.toArray(new String[0]);
@@ -66,7 +69,7 @@ public class SendCommands {
                     AdbHelper.restartAdb();
                     AdbHelper.waitForRunning(5);
                 }
-                CmdStatus curStatus = startPortForward(context, ip, port, forwardport);
+                CmdStatus curStatus = startPortForward(context, ip, port, forwardport, options.isNativeYuv());
                 status.set(curStatus);
                 if (curStatus == CmdStatus.SUCCESS) {
                     newAdbServerStart(commands);
@@ -110,7 +113,8 @@ public class SendCommands {
         return status.get();
     }
 
-    private CmdStatus startPortForward(Context context, String ip, int port, int serverport) {
+    private CmdStatus startPortForward(Context context, String ip, int port, int serverport,
+                                       boolean nativeYuv) {
         Log.i("Scrcpy", "try connect to ip: " + ip);
         AdbHelper.adbCmd(App.mContext, "connect", ip + ":" + port);
         // 复制server端到可执行目录（内部存储，避免外部存储不可用时连接失败）
@@ -120,8 +124,10 @@ public class SendCommands {
         Log.i("Scrcpy", "pushRet: " + pushRet);
 
         // libyuvjni.so is optional: if the push fails the server just falls back to Java.
-        AdbHelper.adbCmd(App.mContext, "-s", ip + ":" + port, "push",
-                AdbHelper.getYuvLibFile(context).getAbsolutePath(), "/data/local/tmp/libyuvjni.so");
+        if (nativeYuv) {
+            AdbHelper.adbCmd(App.mContext, "-s", ip + ":" + port, "push",
+                    AdbHelper.getYuvLibFile(context).getAbsolutePath(), "/data/local/tmp/libyuvjni.so");
+        }
 
         String adbTextCmd = AdbHelper.adbCmd(App.mContext, "-s", ip + ":" + port, "shell", "ls", "-alh", "/data/local/tmp/scrcpy-server.jar");
         if (TextUtils.isEmpty(adbTextCmd)) {

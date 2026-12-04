@@ -146,19 +146,22 @@ public class UsbAdb {
      * @param bitrate          video bitrate
      * @param size             max screen dimension
      * @param enableAudio      whether to forward audio
+     * @param nativeYuv        whether to enable the native libyuv converter
      */
     public void startServerAndForward(File localFile, int localForwardPort, String serverIp,
-                                      int bitrate, int size, boolean enableAudio)
+                                      int bitrate, int size, boolean enableAudio, boolean nativeYuv)
             throws IOException, InterruptedException {
         pushFile(localFile, REMOTE_JAR_PATH);
 
         // Optional: the server falls back to the Java converter if this is missing.
-        File yuvLib = new File(localFile.getParentFile(), "libyuvjni.so");
-        if (yuvLib.exists()) {
-            try {
-                pushFile(yuvLib, REMOTE_YUV_LIB_PATH);
-            } catch (IOException e) {
-                Log.w(TAG, "push libyuvjni.so failed, server will use Java YUV", e);
+        if (nativeYuv) {
+            File yuvLib = new File(localFile.getParentFile(), "libyuvjni.so");
+            if (yuvLib.exists()) {
+                try {
+                    pushFile(yuvLib, REMOTE_YUV_LIB_PATH);
+                } catch (IOException e) {
+                    Log.w(TAG, "push libyuvjni.so failed, server will use Java YUV", e);
+                }
             }
         }
 
@@ -167,7 +170,8 @@ public class UsbAdb {
         bridge.start();
 
         String command = "shell:CLASSPATH=" + REMOTE_JAR_PATH
-                + " app_process -Dscrcpy.yuvlib=" + REMOTE_YUV_LIB_PATH
+                + " app_process"
+                + (nativeYuv ? " -Dscrcpy.yuvlib=" + REMOTE_YUV_LIB_PATH : "")
                 + " / org.server.scrcpy.Server"
                 + " " + serverIp
                 + " " + size

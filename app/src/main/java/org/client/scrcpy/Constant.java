@@ -19,6 +19,7 @@ public class Constant {
     public static final String PREFERENCE_SPINNER_DECODER = "spinner_video_decoder";
     public static final String PREFERENCE_SPINNER_FPS = "spinner_video_fps";
     public static final String PREFERENCE_VIDEO_ENCODER = "video_encoder";
+    public static final String PREFERENCE_NATIVE_YUV = "native_yuv";
 
     public static final String HISTORY_LIST_KEY = "history_list_key";
     public static final String USER_ID = "user_id";

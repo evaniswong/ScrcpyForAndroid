@@ -16,6 +16,7 @@ public class Options {
     private String videoCodec = CODEC_H264;
     private String videoEncoder = DEFAULT_ENCODER;
     private int frameRate = 60;
+    private boolean nativeYuv = true;
 
     public String getIp() {
         return ip;
@@ -83,6 +84,14 @@ public class Options {
 
     public void setFrameRate(int frameRate) {
         this.frameRate = frameRate > 0 ? frameRate : 60;
+    }
+
+    public boolean isNativeYuv() {
+        return nativeYuv;
+    }
+
+    public void setNativeYuv(boolean nativeYuv) {
+        this.nativeYuv = nativeYuv;
     }
 
     public String getVideoMimeType() {

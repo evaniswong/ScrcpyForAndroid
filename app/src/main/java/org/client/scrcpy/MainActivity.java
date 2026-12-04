@@ -98,6 +98,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
     private String videoCodec = Options.CODEC_H264;
     private String videoEncoder = "";
     private int videoFrameRate = 60;
+    private boolean nativeYuvEnabled = true;
     private Context context;
     private String serverAdr = null;
     private SurfaceView surfaceView;
@@ -578,6 +579,8 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         aSwitch0.setChecked(PreUtils.get(context, Constant.CONTROL_NO, false));
         aSwitch1.setChecked(PreUtils.get(context, Constant.CONTROL_NAV, false));
         audioForwardSwitch.setChecked(PreUtils.get(context, Constant.AUDIO_FORWARD, true));
+        ((Switch) findViewById(R.id.switch_native_yuv)).setChecked(
+                PreUtils.get(context, Constant.PREFERENCE_NATIVE_YUV, true));
 
         setSpinner(R.array.options_bitrate_keys, R.id.spinner_video_bitrate, Constant.PREFERENCE_SPINNER_BITRATE);
         setSpinner(R.array.options_codec_keys, R.id.spinner_video_codec, Constant.PREFERENCE_SPINNER_CODEC);
@@ -829,6 +832,8 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         PreUtils.put(context, Constant.CONTROL_NO, a_Switch0.isChecked());
         PreUtils.put(context, Constant.CONTROL_NAV, a_Switch1.isChecked());
         PreUtils.put(context, Constant.AUDIO_FORWARD, audioEnableSwitch.isChecked());
+        nativeYuvEnabled = ((Switch) findViewById(R.id.switch_native_yuv)).isChecked();
+        PreUtils.put(context, Constant.PREFERENCE_NATIVE_YUV, nativeYuvEnabled);
 
         String resolutionValue = getResources().getStringArray(R.array.options_resolution_values)[videoResolutionSpinner.getSelectedItemPosition()];
         autoResolutionEnabled = videoResolutionSpinner.getSelectedItemPosition() == Constant.RESOLUTION_AUTO_INDEX
@@ -1346,6 +1351,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                 options.setVideoCodec(videoCodec);
                 options.setVideoEncoder(videoEncoder);
                 options.setFrameRate(videoFrameRate);
+                options.setNativeYuv(nativeYuvEnabled);
                 SendCommands.CmdStatus sendStatus = sendCommands.SendAdbCommands(context, serverHost,
                         serverPort,
                         localForwardPort,
@@ -1579,7 +1585,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                 adb = UsbAdb.connect(context, usbManager, device);
                 adb.startServerAndForward(jar, Scrcpy.LOCAL_FORWART_PORT, Scrcpy.LOCAL_IP,
                         videoBitrate, Math.max(screenHeight, screenWidth),
-                        PreUtils.get(context, Constant.AUDIO_FORWARD, true));
+                        PreUtils.get(context, Constant.AUDIO_FORWARD, true), nativeYuvEnabled);
                 usbAdb = adb;
                 adb = null;  // 所有权已转移给 usbAdb，防止 catch 误关
                 ThreadUtils.post(() -> {
