@@ -131,22 +131,27 @@ public class VideoDecoder {
 
         @SuppressWarnings("deprecation")
         public void decodeSample(byte[] data, int offset, int size, long presentationTimeUs, int flags) {
-            if (mIsConfigured.get() && mIsRunning.get()) {
-                int index = mCodec.dequeueInputBuffer(-1);
-                if (index >= 0) {
-                    ByteBuffer buffer;
+            if (!mIsConfigured.get() || !mIsRunning.get()) {
+                return;
+            }
+            // This runs on the socket read thread. Never wait for a free input buffer:
+            // a stalled reader fills the server's TCP send buffer and freezes the mirror.
+            // Drop the frame instead so the newest frame still gets decoded when the codec catches up.
+            int index = mCodec.dequeueInputBuffer(0);
+            if (index < 0) {
+                return;
+            }
+            ByteBuffer buffer;
 
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
-                        buffer = mCodec.getInputBuffers()[index];
-                        buffer.clear();
-                    } else {
-                        buffer = mCodec.getInputBuffer(index);
-                    }
-                    if (buffer != null) {
-                        buffer.put(data, offset, size);
-                        mCodec.queueInputBuffer(index, 0, size, presentationTimeUs, flags);
-                    }
-                }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+                buffer = mCodec.getInputBuffers()[index];
+                buffer.clear();
+            } else {
+                buffer = mCodec.getInputBuffer(index);
+            }
+            if (buffer != null) {
+                buffer.put(data, offset, size);
+                mCodec.queueInputBuffer(index, 0, size, presentationTimeUs, flags);
             }
         }
 
@@ -156,7 +161,9 @@ public class VideoDecoder {
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 while (mIsRunning.get()) {
                     if (mIsConfigured.get()) {
-                        int index = mCodec.dequeueOutputBuffer(info, 0);
+                        // Wait briefly instead of spinning: a busy loop here burns CPU on the
+                        // client and competes with decoding, which makes the drop rate worse.
+                        int index = mCodec.dequeueOutputBuffer(info, 10_000);
                         if (index >= 0) {
                             // setting true is telling system to render frame onto Surface
                             mCodec.releaseOutputBuffer(index, true);

@@ -308,6 +308,8 @@ public class ScreenEncoder implements Device.RotationListener {
         Ln.i("Sent device resolution " + buf[0] + "x" + buf[1]
                 + " video=" + buf[2] + "x" + buf[3]
                 + " mime=" + mimeType + " encoder=" + (encoderName.isEmpty() ? "default" : encoderName));
+        Ln.i("Encoder config: frameRate=" + frameRate
+                + (frameRate < 60 ? " (capped)" : " (uncapped)") + " iFrameInterval=" + iFrameInterval);
 
         if(options.isEnableAudioForward()){
             startAudioCapture(outputStream);  // start audio capture
@@ -318,10 +320,11 @@ public class ScreenEncoder implements Device.RotationListener {
         device.setRotationListener(this);
         boolean alive;
         int errorCount = 0;
+        int busyRetries = 0;
         ScreenCapture capture = new ScreenCapture(device);
         try {
             do {
-                MediaCodec codec = createCodec(errorCount);
+                MediaCodec codec = createCodec(errorCount + busyRetries);
                 Rect videoRect = device.getScreenInfo().getVideoSize().toRect();
                 setSize(format, videoRect.width(), videoRect.height());
                 Surface surface = null;
@@ -358,11 +361,36 @@ public class ScreenEncoder implements Device.RotationListener {
                         alive = encode(codec, outputStream);
                     }
                     errorCount = 0;
+                    busyRetries = 0;
                 } catch (IllegalStateException | IllegalArgumentException e) {
                     Ln.e("Encoding error: " + e.getClass().getName(), e);
-                    if (errorCount > 3) {
-                        throw e;
+                    // Amlogic HEVC allows only one encoder instance system-wide. On a fast
+                    // reconnect the old session still holds it, so start() fails with
+                    // InsufficientResources. Wait for it to be released instead of burning
+                    // all attempts in ~100 ms and dying with a FATAL.
+                    boolean encoderBusy = false;
+                    if (e instanceof MediaCodec.CodecException) {
+                        MediaCodec.CodecException ce = (MediaCodec.CodecException) e;
+                        encoderBusy = ce.isRecoverable() || ce.isTransient()
+                                || "start failed".equals(e.getMessage());
+                    }
+                    if (encoderBusy) {
+                        // Keep this budget separate: the codec can finally start after a
+                        // long wait and then hit a different transient error (e.g. the
+                        // single HEVC instance being lost right after STARTED). Reusing
+                        // errorCount here would rethrow immediately instead of retrying.
+                        if (busyRetries >= 11) {
+                            throw e;
+                        }
+                        long delay = Math.min(500L * (1L << Math.min(busyRetries, 5)), 10_000L);
+                        Ln.i("HEVC encoder busy (single instance held by previous session); retry in "
+                                + delay + "ms (" + (busyRetries + 1) + "/12)");
+                        SystemClock.sleep(delay);
+                        busyRetries++;
                     } else {
+                        if (errorCount >= 3) {
+                            throw e;
+                        }
                         errorCount++;
                     }
                     Ln.i("Retrying...");
@@ -451,31 +479,50 @@ public class ScreenEncoder implements Device.RotationListener {
         long statsFed = 0;
         long fedFrames = 0;
         long droppedFrames = 0;
+        final long frameIntervalNs = frameRate < 60 ? 1_000_000_000L / frameRate : 0L;
+        long nextFeedNs = Long.MIN_VALUE;
 
         try {
             while (!consumeRotationChange() && !eof) {
                 Image image = imageReader.acquireLatestImage();
-                // Do not drop frames here to honour frameRate: the compositor delivers frames in
-                // bursts of two, so any time-based gate ends up feeding one frame per burst and
-                // halves the frame rate. Rate control is left to the encoder (KEY_FRAME_RATE).
+                boolean fedInput = false;
                 if (image != null) {
-                    int inputBufferId = codec.dequeueInputBuffer(10_000);
-                    if (inputBufferId >= 0) {
-                        converter.convert(image);
-                        ByteBuffer inputBuffer = codec.getInputBuffer(inputBufferId);
-                        if (inputBuffer != null) {
-                            inputBuffer.clear();
-                            inputBuffer.put(converter.getBuffer(), 0, frameSize);
+                    // KEY_FRAME_RATE alone does not throttle the Amlogic byte-buffer path,
+                    // so cap explicit 30/15 fps here. The gate is disabled at 60 fps: the
+                    // compositor delivers frames in bursts of two and a 16.7 ms gate drops
+                    // one of each burst, halving the rate.
+                    boolean accept = true;
+                    if (frameIntervalNs > 0) {
+                        long now = System.nanoTime();
+                        if (now < nextFeedNs) {
+                            accept = false;
+                            skippedFrames++;
+                        } else {
+                            // Anchor to now, never accumulate: a burst must not borrow
+                            // time from the next interval and emit a double frame later.
+                            nextFeedNs = now + frameIntervalNs;
                         }
-                        long ptsUs = image.getTimestamp() / 1000;
-                        if (ptsUs <= lastPtsUs) {
-                            ptsUs = lastPtsUs + 1000;
+                    }
+                    if (accept) {
+                        int inputBufferId = codec.dequeueInputBuffer(10_000);
+                        if (inputBufferId >= 0) {
+                            converter.convert(image);
+                            ByteBuffer inputBuffer = codec.getInputBuffer(inputBufferId);
+                            if (inputBuffer != null) {
+                                inputBuffer.clear();
+                                inputBuffer.put(converter.getBuffer(), 0, frameSize);
+                            }
+                            long ptsUs = image.getTimestamp() / 1000;
+                            if (ptsUs <= lastPtsUs) {
+                                ptsUs = lastPtsUs + 1000;
+                            }
+                            lastPtsUs = ptsUs;
+                            codec.queueInputBuffer(inputBufferId, 0, frameSize, ptsUs, 0);
+                            fedFrames++;
+                            fedInput = true;
+                        } else {
+                            droppedFrames++;
                         }
-                        lastPtsUs = ptsUs;
-                        codec.queueInputBuffer(inputBufferId, 0, frameSize, ptsUs, 0);
-                        fedFrames++;
-                    } else {
-                        droppedFrames++;
                     }
                     image.close();
                 }
@@ -492,8 +539,9 @@ public class ScreenEncoder implements Device.RotationListener {
                     if (!gotFrame && SystemClock.elapsedRealtime() - idleSince > 6_000) {
                         throw new IllegalStateException("Encoder produced no frames");
                     }
-                    if (image == null) {
-                        // Nothing to do: do not spin the CPU while the screen is static.
+                    if (image == null || !fedInput) {
+                        // Nothing to do: do not spin the CPU while the screen is static
+                        // or while frames are being skipped by the fps cap.
                         SystemClock.sleep(2);
                     }
                     continue;
